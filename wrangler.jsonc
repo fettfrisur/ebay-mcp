@@ -1,4 +1,4 @@
-// The secrets and IDs below are filled in during the OAuth migration; see README.md.
+// Cloudflare Worker config. Secrets are listed under "secrets"; set them with `wrangler secret put`.
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "ebay-mcp", "main": "index.js", "account_id": "9e6d652494525def84f8bcb3797bad3d",
@@ -8,10 +8,10 @@
   "version_metadata": { "binding": "WORKER_VERSION" },
   "vars": {
     "BASE_URL": "https://ebay-mcp.quiet-orbits-9e6d.workers.dev",
-    "ACCESS_ISSUER": "ACCESS_ISSUER_PLACEHOLDER"
+    "ACCESS_ISSUER": "https://fettfrisur-mcp.cloudflareaccess.com/cdn-cgi/access/sso/oidc/c0b61fdd91f728a194a4e0f8faef635ed99d94fdf3965df662cf845791d006d3"
   },
   "secrets": { "required": ["EBAY_CLIENT_ID", "EBAY_CLIENT_SECRET", "ACCESS_CLIENT_ID", "ACCESS_CLIENT_SECRET", "ALLOWED_EMAIL"] },
-  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "OAUTH_KV_PLACEHOLDER" }],
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "bbeda2f16c27417c9c8615405016d32d" }],
   "ratelimits": [
     { "name": "EDGE_LIMITER", "namespace_id": "10201", "simple": { "limit": 120, "period": 60 } },
     { "name": "MCP_LIMITER", "namespace_id": "10202", "simple": { "limit": 60, "period": 60 } }
