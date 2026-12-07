@@ -3,7 +3,17 @@
 Goal: let Claude see the owner's own eBay **purchases** (status, shipping, tracking, return windows)
 through this Worker, so a scheduled task can check them daily and notify the owner when something changes.
 
-Status: design only. Nothing here is deployed.
+Status (7 Dec 2026): Phases 0–2 are implemented and unit-tested against mocked eBay responses.
+Nothing is deployed, and no call has reached eBay yet. The live Phase 0 check below still has to run
+before deploying, because only it shows whether a base-scope token can read purchases.
+
+| Phase | State | Where |
+|---|---|---|
+| 0a. Surface script: scope-less operations | done: Post-Order and Negotiation are now tier **U** (unknown), not X; Post-Order paths no longer doubled | `scripts/build-api-surface.py`, `../api-surface/` |
+| 0b. Live Trading API check | script ready, **needs a user token from the owner** | `scripts/try-trading-api.mjs` |
+| 1. eBay sign-in | done, untested live | `ebay-account.js`, tool `connect_ebay_account`, route `/ebay/callback` |
+| 2. `get_my_purchases` | done, untested live | `trading.js`, `worker.js` |
+| 3. Scheduled check | prompt below; no Worker code needed | claude.ai scheduled task |
 
 ## Why the mapped REST surface isn't enough
 
@@ -24,6 +34,66 @@ The purchase history itself lives in the **Trading API** (legacy XML), which the
 - Auth: OAuth **user** access token in header `X-EBAY-API-IAF-TOKEN`; base `api_scope` reportedly suffices for own-account reads. Verify with a real call before relying on it.
 
 ## Plan
+
+## As built
+
+### Phase 0b: run the live check
+
+```sh
+EBAY_USER_TOKEN='v^1.1#…' node scripts/try-trading-api.mjs --days 30
+```
+
+Mint the token on the developer portal: production keyset, "User Tokens", the OAuth option, scope
+`api_scope` only. It prints only response shapes and counts (no names, titles or numbers), so the output can be
+pasted below. `--save build/trading` additionally keeps the raw XML locally (personal data; `build/` is gitignored).
+What to look for: `GetOrders` returns orders at all; tracking sits at order or transaction level; whether
+`ActualDeliveryTime` and the delivery window appear; which error codes an expired token produces
+(`trading.js` guesses 931, 932, 17470, 21916984).
+
+Results: _not run yet._
+
+### Phase 1 as built: sign-in without new routes to protect
+
+The plan had `/ebay/connect` behind the owner login. The Worker has no browser session to put it behind,
+so the start moved into an MCP tool instead, which is already owner-only:
+
+1. `connect_ebay_account` stores a random single-use `state` in KV for 10 minutes and returns eBay's consent URL
+   (`auth.ebay.com/oauth2/authorize`, scope `api_scope`, `prompt=login`).
+2. eBay redirects to `/ebay/callback`, which accepts only a known `state` (deleted on first use), exchanges the code and
+   stores `{refresh_token, refresh_expires_at, scope, connected_at}` AES-GCM encrypted under `ebay:user-token`.
+3. `get_my_purchases` refreshes a 2-hour access token from it when needed and keeps that in memory only.
+
+Setup before deploying:
+
+1. Developer portal → User Tokens → "Get a Token from eBay via Your Application" → add an RuName (production).
+   Set its auth accepted URL and declined URL to `https://ebay-mcp.quiet-orbits-9e6d.workers.dev/ebay/callback`, and choose OAuth.
+2. `npx wrangler secret put EBAY_RUNAME` (the RuName string, not the URL).
+3. `openssl rand -base64 32 | npx wrangler secret put EBAY_TOKEN_KEY`.
+4. Deploy, ask Claude to run `connect_ebay_account`, open the link, sign in.
+
+To disconnect: `npx wrangler kv key delete --binding OAUTH_KV ebay:user-token`, and revoke the app in eBay's account settings.
+Rotating `EBAY_TOKEN_KEY` makes the stored token unreadable, which also disconnects.
+
+### Phase 2 as built
+
+`get_my_purchases(days = 30, status = all | open)`: `GetOrders`, `OrderRole=Buyer`, `CreateTimeFrom` up to 90 days back
+(eBay's limit), 100 orders per page, at most 5 pages. One block per order: stage (awaiting payment, paid, shipped,
+delivered, cancelled), order date, seller, items with price, total, paid/shipped/delivered dates, carrier and tracking
+number, expected delivery window, order id and item link. `status=open` drops delivered and cancelled orders.
+Return windows are not in `GetOrders` data, so they are left out. Post-Order returns and cases are not built.
+
+### Phase 3: scheduled task prompt
+
+Set up as a claude.ai scheduled task (daily, morning), with the eBay connector on:
+
+> Call get_my_purchases with status=open and days=60. Compare it with what you reported last time (in this task's
+> earlier runs). Tell me only about changes: newly shipped, a tracking number added, delivered, cancelled, or paid
+> but not shipped for more than 4 days. If nothing changed, say so in one line. If the tool says the eBay account
+> is not connected or the sign-in expired, tell me to run connect_ebay_account.
+
+What was last seen lives in the task's own run history, not in the Worker. If a run can't see earlier runs, it should list every open order instead, which is still useful.
+
+## Original plan
 
 ### Phase 1: eBay user consent (one-time)
 

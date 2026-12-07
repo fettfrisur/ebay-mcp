@@ -4,6 +4,7 @@
 import OAuthProvider from '@cloudflare/workers-oauth-provider';
 import { handleAuth, ownerAllowed } from './auth.js';
 import { handleMcp } from './worker.js';
+import { handleEbayAccount } from './ebay-account.js';
 
 // Browser origins that may call the Worker. Server-side clients (Aperture, Claude Code) send none.
 const ALLOWED_ORIGINS = ['https://claude.ai', 'https://chatgpt.com', 'https://chat.openai.com'];
@@ -24,7 +25,7 @@ export function providerOptions(env) {
         return handleMcp.fetch(request, bindings);
       },
     },
-    defaultHandler: { fetch: (request, bindings) => handleAuth(request, bindings) },
+    defaultHandler: { fetch: (request, bindings) => new URL(request.url).pathname.startsWith('/ebay/') ? handleEbayAccount(request, bindings) : handleAuth(request, bindings) },
   };
 }
 
