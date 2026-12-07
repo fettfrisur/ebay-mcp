@@ -23,44 +23,45 @@ If the app's granted scopes change, edit `CC` and `AC` at the top of the script.
 - **A, app token**: callable with `client_credentials` and no eBay login. Granted client-credential scopes: `api_scope` and `commerce.feedback.readonly`. This is what the Worker uses.
 - **B, user consent**: callable only with an `authorization_code` token from a signed-in eBay user, using the app's granted user scopes. Not usable by the Worker as built.
 - **X, not granted**: no accepted scope is granted to the app.
+- **U, unknown**: the contract names no real scope, only nothing or eBay's `sell@user` placeholder, so the script can't decide. Check these by hand. The Post-Order API (returns, inquiries, cases, cancellations) is the big one: its auth is documented in prose, and it takes a user token. Until December 2026 these 40 rows were wrongly counted as X, and the Post-Order paths had their base path doubled (`/post-order/v2/post-order/v2/...`); both are fixed in the script and in the committed CSV.
 
 When an operation lists several scopes, any one suffices (eBay's convention).
 
-| API | A: app token | B: user consent | X: not granted |
-|---|---:|---:|---:|
-| account |  | 37 |  |
-| analytics |  | 4 |  |
-| browse | 6 |  | 1 |
-| catalog |  | 2 |  |
-| charity | 2 |  |  |
-| deal |  |  | 4 |
-| developer_analytics | 1 | 1 |  |
-| edelivery_international_shipping |  |  | 28 |
-| feed |  | 23 |  |
-| feedback | 2 | 3 |  |
-| finances |  | 10 | 3 |
-| fulfillment |  | 15 |  |
-| identity |  | 1 |  |
-| inventory |  | 36 |  |
-| key_management | 3 |  |  |
-| leads |  |  | 2 |
-| logistics |  |  | 6 |
-| marketing | 2 | 82 |  |
-| marketplace_insights |  |  | 1 |
-| media |  | 10 | 3 |
-| message |  | 5 |  |
-| metadata | 28 |  |  |
-| negotiation |  |  | 2 |
-| notification | 21 |  |  |
-| offer |  |  | 2 |
-| order |  |  | 10 |
-| post_order |  |  | 38 |
-| recommendation |  | 1 |  |
-| stores |  | 8 |  |
-| taxonomy | 9 |  |  |
-| translation | 1 |  |  |
-| vero |  | 5 |  |
-| **total** | **75** | **243** | **100** |
+| API | A: app token | B: user consent | X: not granted | U: unknown, check by hand |
+|---|---:|---:|---:|---:|
+| account |  | 37 |  |  |
+| analytics |  | 4 |  |  |
+| browse | 6 |  | 1 |  |
+| catalog |  | 2 |  |  |
+| charity | 2 |  |  |  |
+| deal |  |  | 4 |  |
+| developer_analytics | 1 | 1 |  |  |
+| edelivery_international_shipping |  |  | 28 |  |
+| feed |  | 23 |  |  |
+| feedback | 2 | 3 |  |  |
+| finances |  | 10 | 3 |  |
+| fulfillment |  | 15 |  |  |
+| identity |  | 1 |  |  |
+| inventory |  | 36 |  |  |
+| key_management | 3 |  |  |  |
+| leads |  |  | 2 |  |
+| logistics |  |  | 6 |  |
+| marketing | 2 | 82 |  |  |
+| marketplace_insights |  |  | 1 |  |
+| media |  | 10 | 3 |  |
+| message |  | 5 |  |  |
+| metadata | 28 |  |  |  |
+| negotiation |  |  |  | 2 |
+| notification | 21 |  |  |  |
+| offer |  |  | 2 |  |
+| order |  |  | 10 |  |
+| post_order |  |  |  | 38 |
+| recommendation |  | 1 |  |  |
+| stores |  | 8 |  |  |
+| taxonomy | 9 |  |  |  |
+| translation | 1 |  |  |  |
+| vero |  | 5 |  |  |
+| **total** | **75** | **243** | **60** | **40** |
 
 Tier A highlights: Browse (`item_summary/search`, `search_by_image`, `item/{item_id}`, `get_item_by_legacy_id`, `get_items_by_item_group`, `check_compatibility`), Taxonomy (all 9, including category suggestions and item aspects), Metadata (all 28 policy lookups), Notification (all 21), Feedback (`GET /feedback`, `GET /feedback_rating_summary`), Charity, Translation, Key Management, and `GET /developer/analytics/v1_beta/rate_limit`.
 
