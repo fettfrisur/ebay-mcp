@@ -10,7 +10,9 @@ Writes in OUT_DIR:
   ebay-app-token-api.openapi.json merged OpenAPI 3.1 of tier-A operations only
 
 Tiers: A = app token (client_credentials), no login; B = needs eBay user consent
-(authorization_code) with the scopes granted to the app; X = not covered by granted scopes.
+(authorization_code) with the scopes granted to the app; X = not covered by granted scopes;
+U = unknown: the contract names no real scope (empty, or only eBay's "sell@user" placeholder),
+so check it by hand or with a live call. Post-Order documents its auth in prose, not in the contract.
 eBay convention: when an operation lists several scopes, ANY ONE suffices.
 Update CC / AC below when the app's granted scopes change (see docs/api-surface/README.md).
 """
@@ -59,8 +61,10 @@ def classify(a, d):
             if m not in HTTP: continue
             scopes = sorted({s for r in (op.get("security") or d.get("security") or []) for v in r.values() for s in v})
             tier = "A" if any(s in CC and s in cc_f for s in scopes) else \
-                   "B" if any(s in AC and s in ac_f for s in scopes) else "X"
-            yield dict(api=a, tier=tier, method=m.upper(), path=base + p, operationId=op.get("operationId"),
+                   "B" if any(s in AC and s in ac_f for s in scopes) else \
+                   "U" if not [s for s in scopes if "@" not in s] else "X"
+            # some contracts (post_order) already repeat the basePath in every path
+            yield dict(api=a, tier=tier, method=m.upper(), path=p if base and p.startswith(base + "/") else base + p, operationId=op.get("operationId"),
                        summary=op.get("summary"), scopes=[s.replace(B, "api_scope") for s in scopes], _p=p, _m=m)
 
 def merge(specs, rows):

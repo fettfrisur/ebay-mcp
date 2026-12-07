@@ -1,13 +1,15 @@
 # ebay-mcp
 ebay mcp server. Requires official ebay developer account api credentials.
 
-A dependency-free Cloudflare Worker exposing three read-only MCP tools:
+A Cloudflare Worker exposing these MCP tools:
 
 - `search_ebay`: German eBay listing search, with price, condition, location, images, and seller reputation.
 - `get_ebay_item`: listing details, specifications, condition notes, shipping, and seller reputation.
 - `get_seller_feedback`: seller feedback summaries and comments.
+- `get_my_purchases`: the owner's own eBay.de purchases (status, seller, price, tracking, expected delivery), through the Trading API with the owner's eBay sign-in. See [purchase tracking](docs/purchase-tracking/README.md).
+- `connect_ebay_account`: connection status and a one-time eBay sign-in link for `get_my_purchases`. It changes nothing on eBay.
 
-The entry module is [`index.js`](index.js): OAuth 2.1 in front of the tools in [`worker.js`](worker.js). Its server version is **2.0.3**.
+The entry module is [`index.js`](index.js): OAuth 2.1 in front of the tools in [`worker.js`](worker.js). Its server version is **2.1.0**.
 
 ## Authentication
 
@@ -32,8 +34,10 @@ Worker secrets:
 | `EBAY_CLIENT_SECRET` | eBay production client secret |
 | `ACCESS_CLIENT_ID`, `ACCESS_CLIENT_SECRET` | the Access OIDC application's credentials |
 | `ALLOWED_EMAIL` | the only identity allowed to sign in |
+| `EBAY_RUNAME` | optional: the RuName whose accept URL is `${BASE_URL}/ebay/callback`; enables `get_my_purchases` |
+| `EBAY_TOKEN_KEY` | optional: 32 random bytes, base64 (`openssl rand -base64 32`); encrypts the stored eBay refresh token |
 
-`wrangler.jsonc` holds `BASE_URL`, `ACCESS_ISSUER`, the `OAUTH_KV` namespace and the rate limiters. The Worker uses app-only eBay OAuth and keeps those tokens in memory; it does not persist eBay listing or feedback data.
+`wrangler.jsonc` holds `BASE_URL`, `ACCESS_ISSUER`, the `OAUTH_KV` namespace and the rate limiters. The Worker uses app-only eBay OAuth for the public tools and keeps those tokens in memory. For `get_my_purchases` it also keeps the owner's own eBay refresh token in `OAUTH_KV`, AES-GCM encrypted (key `ebay:user-token`); user access tokens stay in memory. It does not persist eBay listing, feedback or order data.
 
 ## Development
 

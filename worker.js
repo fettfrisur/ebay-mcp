@@ -1,9 +1,13 @@
 // eBay.de → read-only MCP tools (Cloudflare Worker). This module holds the tools and the
 // MCP JSON-RPC handler; index.js puts OAuth in front of it, so every request that reaches
 // handleMcp() already carries a valid access token for the owner.
-// Secrets used here: EBAY_CLIENT_ID (App ID), EBAY_CLIENT_SECRET (Cert ID).
-// Nothing from eBay is stored: only OAuth app tokens are kept in memory until they expire.
+// Secrets used here: EBAY_CLIENT_ID (App ID), EBAY_CLIENT_SECRET (Cert ID); for the owner's
+// purchases also EBAY_RUNAME and EBAY_TOKEN_KEY (see ebay-account.js).
+// Nothing from eBay is stored: app and user access tokens are kept in memory until they expire.
+// The only thing persisted is the owner's own eBay refresh token, encrypted (ebay-account.js).
 // Tool results are plain text written for a model to read, not JSON.
+import { NotConnectedError, beginConsent, connectionStatus, ebayAccountConfigured, userAccessToken } from "./ebay-account.js";
+import { MAX_DAYS, TradingError, fetchPurchases, stage } from "./trading.js";
 
 const API = "https://api.ebay.com";
 const BROWSE_SCOPE = "https://api.ebay.com/oauth/api_scope";
@@ -358,6 +362,90 @@ async function sellerFeedback(env, a) {
   return out.join("\n");
 }
 
+// ---------- the owner's purchases (Trading API, user token) ----------
+
+const day = (iso) => (iso ? new Date(iso).toLocaleDateString("en-GB", { timeZone: "Europe/Berlin", weekday: "short", day: "numeric", month: "short" }) : null);
+
+function tradingFailure(e) {
+  if (e instanceof NotConnectedError) return e.message;
+  if (e instanceof TradingError) {
+    if (e.kind === "auth") return `eBay refused the account token (${e.message}); run connect_ebay_account again`;
+    if (e.kind === "timeout") return "eBay Trading API timed out";
+    if (e.kind === "network") return "eBay Trading API unreachable";
+    return `eBay Trading API error: ${e.message}`;
+  }
+  return String(e.message || e);
+}
+
+function purchaseLines(o, n) {
+  const st = stage(o);
+  const head = [`[${n}] ${st}`];
+  if (o.created) head.push(`ordered ${berlin(o.created)}`);
+  head.push(`seller ${o.seller || "unknown"}`);
+  const out = [head.join(" · ")];
+  for (const i of o.items) {
+    out.push(`    ${oneLine(i.title || "untitled item", 120)}${i.quantity > 1 ? ` ×${i.quantity}` : ""}${i.price ? ` · ${i.price}` : ""}`);
+    if (i.returnStatus) out.push(`      return: ${i.returnStatus}`);
+    if (i.inquiryStatus) out.push(`      item-not-received inquiry: ${i.inquiryStatus}`);
+  }
+  const money = [];
+  if (o.total) money.push(`total: ${o.total}`);
+  money.push(o.paid ? `paid ${day(o.paid)}` : "not paid");
+  if (o.shipped) money.push(`shipped ${day(o.shipped)}`);
+  else if (st === "paid, not shipped yet" && o.shipBy) money.push(`seller should ship by ${day(o.shipBy)}`);
+  if (o.delivered) money.push(`delivered ${day(o.delivered)}`);
+  out.push("    " + money.join(" · "));
+  if (o.tracking.length) out.push("    tracking: " + o.tracking.map((t) => `${t.carrier || "carrier unknown"} ${t.number}`).join(", "));
+  else if (st === "shipped") out.push("    tracking: none on the order (check messages from the seller)");
+  const [min, max] = o.deliveryWindow;
+  if (["paid, not shipped yet", "shipped"].includes(st) && (min || max)) {
+    out.push(`    expected delivery (eBay estimate): ${min && max && day(min) !== day(max) ? `${day(min)} – ${day(max)}` : day(max || min)}`);
+  }
+  const ids = [`order id: ${o.orderId || "unknown"}`];
+  const first = o.items.find((i) => i.itemId);
+  if (first) ids.push(`https://www.ebay.de/itm/${first.itemId}`);
+  out.push("    " + ids.join(" · "));
+  return out;
+}
+
+async function myPurchases(env, a) {
+  const days = a.days == null ? 30 : Number(a.days);
+  if (!Number.isInteger(days) || days < 1 || days > MAX_DAYS) throw new Error(`days must be a whole number from 1 to ${MAX_DAYS}`);
+  const filter = a.status || "all";
+  if (!["all", "open"].includes(filter)) throw new Error("status must be all or open");
+  let result;
+  try {
+    result = await fetchPurchases(await userAccessToken(env), { days });
+  } catch (e) {
+    return `eBay.de purchases: unavailable (${tradingFailure(e)})`;
+  }
+  const orders = filter === "open" ? result.orders.filter((o) => !["delivered", "cancelled"].includes(stage(o))) : result.orders;
+  const head = [`eBay.de purchases, orders placed in the last ${days} days`];
+  if (filter === "open") head.push("open only (not delivered, not cancelled)");
+  head.push(`${plural(orders.length, "order")}`, "newest first");
+  const out = [head.join(" · ")];
+  if (!orders.length) out.push("", filter === "open" ? "Nothing open: every order in this period is delivered or cancelled." : "No purchases in this period.");
+  orders.forEach((o, k) => out.push("", ...purchaseLines(o, k + 1)));
+  if (result.truncated) out.push("", "note: stopped after 500 orders; ask for fewer days to see the rest.");
+  out.push("", "Delivery shows only when the carrier reported it to eBay; return windows are not in this data.");
+  return out.join("\n");
+}
+
+async function connectAccount(env) {
+  if (!ebayAccountConfigured(env)) {
+    return "eBay sign-in is not set up yet. The Worker needs the secrets EBAY_RUNAME (the RuName whose accept URL is " +
+      `${env.BASE_URL}/ebay/callback) and EBAY_TOKEN_KEY (openssl rand -base64 32). See docs/purchase-tracking/README.md.`;
+  }
+  const status = await connectionStatus(env).catch(() => ({ connected: false }));
+  const { url, expiresInMinutes } = await beginConsent(env);
+  const out = [status.connected
+    ? `eBay account: connected since ${day(new Date(status.connectedAt).toISOString())}${status.refreshExpiresAt ? `, sign-in valid until ${day(new Date(status.refreshExpiresAt).toISOString())}` : ""}. Signing in again replaces it.`
+    : "eBay account: not connected."];
+  out.push("", `Open this link within ${expiresInMinutes} minutes, sign in to eBay and allow access. It works once.`, url);
+  out.push("", "Access requested: read-only use of the base eBay scope, for your own purchases. The Worker stores only the encrypted refresh token.");
+  return out.join("\n");
+}
+
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true };
 
 const TOOLS = [
@@ -411,10 +499,33 @@ const TOOLS = [
   },
 ];
 
+TOOLS.push(
+  {
+    name: "get_my_purchases",
+    title: "Get my eBay purchases",
+    annotations: { title: "Get my eBay purchases", ...READ_ONLY },
+    description: "The owner's own eBay.de purchases (orders where they are the buyer): status (awaiting payment, paid, shipped, delivered, cancelled), dates, seller, price, carrier and tracking number, expected delivery. Needs a one-time connect_ebay_account. Use status=open for a daily check of what is still on its way.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        days: { type: "number", description: "orders placed in the last N days, 1-90, default 30" },
+        status: { type: "string", enum: ["all", "open"], description: "open = not delivered and not cancelled; default all" },
+      },
+    },
+  },
+  {
+    name: "connect_ebay_account",
+    title: "Connect my eBay account",
+    annotations: { title: "Connect my eBay account", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    description: "Shows whether the owner's eBay account is connected and returns a one-time eBay sign-in link (valid 10 minutes) so get_my_purchases can read their purchases. Give the link to the owner; never open it yourself.",
+    inputSchema: { type: "object", properties: {} },
+  },
+);
+
 // ---------- MCP / HTTP ----------
 
 const rpcError = (id, code, message) => Response.json({ jsonrpc: "2.0", id, error: { code, message } });
-const HANDLERS = { search_ebay: searchItems, get_ebay_item: getItem, get_seller_feedback: sellerFeedback };
+const HANDLERS = { search_ebay: searchItems, get_ebay_item: getItem, get_seller_feedback: sellerFeedback, get_my_purchases: myPurchases, connect_ebay_account: connectAccount };
 
 export const handleMcp = {
   async fetch(request, env) {
@@ -428,7 +539,7 @@ export const handleMcp = {
         return reply({
           protocolVersion: msg.params?.protocolVersion || "2025-06-18",
           capabilities: { tools: {} },
-          serverInfo: { name: "ebay-de", version: "2.0.3" },
+          serverInfo: { name: "ebay-de", version: "2.1.0" },
         });
       case "ping": return reply({});
       case "tools/list": return reply({ tools: TOOLS });
