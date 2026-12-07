@@ -383,18 +383,23 @@ function purchaseLines(o, n) {
   if (o.created) head.push(`ordered ${berlin(o.created)}`);
   head.push(`seller ${o.seller || "unknown"}`);
   const out = [head.join(" · ")];
-  for (const i of o.items) out.push(`    ${oneLine(i.title || "untitled item", 120)}${i.quantity > 1 ? ` ×${i.quantity}` : ""}${i.price ? ` · ${i.price}` : ""}`);
+  for (const i of o.items) {
+    out.push(`    ${oneLine(i.title || "untitled item", 120)}${i.quantity > 1 ? ` ×${i.quantity}` : ""}${i.price ? ` · ${i.price}` : ""}`);
+    if (i.returnStatus) out.push(`      return: ${i.returnStatus}`);
+    if (i.inquiryStatus) out.push(`      item-not-received inquiry: ${i.inquiryStatus}`);
+  }
   const money = [];
   if (o.total) money.push(`total: ${o.total}`);
   money.push(o.paid ? `paid ${day(o.paid)}` : "not paid");
   if (o.shipped) money.push(`shipped ${day(o.shipped)}`);
+  else if (st === "paid, not shipped yet" && o.shipBy) money.push(`seller should ship by ${day(o.shipBy)}`);
   if (o.delivered) money.push(`delivered ${day(o.delivered)}`);
   out.push("    " + money.join(" · "));
   if (o.tracking.length) out.push("    tracking: " + o.tracking.map((t) => `${t.carrier || "carrier unknown"} ${t.number}`).join(", "));
   else if (st === "shipped") out.push("    tracking: none on the order (check messages from the seller)");
   const [min, max] = o.deliveryWindow;
   if (["paid, not shipped yet", "shipped"].includes(st) && (min || max)) {
-    out.push(`    expected delivery: ${min && max && day(min) !== day(max) ? `${day(min)} – ${day(max)}` : day(max || min)}`);
+    out.push(`    expected delivery (eBay estimate): ${min && max && day(min) !== day(max) ? `${day(min)} – ${day(max)}` : day(max || min)}`);
   }
   const ids = [`order id: ${o.orderId || "unknown"}`];
   const first = o.items.find((i) => i.itemId);

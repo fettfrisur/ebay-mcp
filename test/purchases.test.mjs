@@ -4,37 +4,63 @@ import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import worker from '../index.js';
 import { TOKEN_KEY, forgetAccessToken, openRecord, sealRecord } from '../ebay-account.js';
-import { fetchPurchases, orderSummary, parseXml, one, stage } from '../trading.js';
+import { ORDER_FIELDS, fetchPurchases, orderSummary, parseXml, one, stage } from '../trading.js';
 import { fixture, grant } from './fixture.mjs';
 
 const KEY = Buffer.alloc(32, 7).toString('base64');
 const realFetch = globalThis.fetch;
 let calls;
 
-const order = ({ id, created, paid, shipped, delivered, tracking, status = 'Completed', title = 'Nokia Lumia 930 &amp; Ladekabel' }) => `
+// Mirrors the element paths of a real GetOrders buyer response (Phase 0, 7 Dec 2026), including
+// the personal fields eBay sends back (address, phone, buyer name and email) that must never be output.
+// Tracking placement is still unverified: the real order wasn't shipped yet.
+const PII = ['Erika Musterfrau', 'Königstraße 1', '+49 711 000000', 'erika@example.test', 'seller@example.test', 'EIAS-secret', 'buyer_erika'];
+const order = ({ id, created, paid, shipped, delivered, tracking, status = 'Completed', title = 'Nokia Lumia 930 &amp; Ladekabel', returnStatus = 'NotApplicable' }) => `
   <Order>
-    <OrderID>${id}</OrderID><OrderStatus>${status}</OrderStatus><CancelStatus>NotApplicable</CancelStatus>
-    <CreatedTime>${created}</CreatedTime>${paid ? `<PaidTime>${paid}</PaidTime>` : ''}${shipped ? `<ShippedTime>${shipped}</ShippedTime>` : ''}
-    <SellerUserID>handy-haus</SellerUserID>
-    <Total currencyID="EUR">94.99</Total>
-    <ShippingServiceSelected><ShippingPackageInfo>
-      <ScheduledDeliveryTimeMin>2026-12-04T09:00:00.000Z</ScheduledDeliveryTimeMin><ScheduledDeliveryTimeMax>2026-12-05T18:00:00.000Z</ScheduledDeliveryTimeMax>
-      ${delivered ? `<ActualDeliveryTime>${delivered}</ActualDeliveryTime>` : ''}
-    </ShippingPackageInfo></ShippingServiceSelected>
+    <OrderID>${id}</OrderID><OrderStatus>${status}</OrderStatus>
+    <AdjustmentAmount currencyID="EUR">0.0</AdjustmentAmount><AmountPaid currencyID="EUR">94.99</AmountPaid><AmountSaved currencyID="EUR">0.0</AmountSaved>
+    <CheckoutStatus><eBayPaymentStatus>NoPaymentFailure</eBayPaymentStatus><LastModifiedTime>${created}</LastModifiedTime><PaymentMethod>CustomCode</PaymentMethod><Status>Complete</Status><PaymentInstrument>PayPal</PaymentInstrument></CheckoutStatus>
+    <ShippingDetails><SalesTax><SalesTaxPercent>0.0</SalesTaxPercent></SalesTax>
+      <ShippingServiceOptions><ShippingService>DE_DHLPaket</ShippingService><ShippingServicePriority>1</ShippingServicePriority><ExpeditedService>false</ExpeditedService><ShippingTimeMin>1</ShippingTimeMin><ShippingTimeMax>2</ShippingTimeMax></ShippingServiceOptions>
+    </ShippingDetails>
+    <CreatedTime>${created}</CreatedTime>
+    <SellerEmail>seller@example.test</SellerEmail>
+    <ShippingAddress><Name>Erika Musterfrau</Name><Street1>Königstraße 1</Street1><Street2></Street2><CityName>Stuttgart</CityName><StateOrProvince></StateOrProvince><Country>DE</Country><CountryName>Deutschland</CountryName><Phone>+49 711 000000</Phone><PostalCode>70173</PostalCode><AddressOwner>eBay</AddressOwner></ShippingAddress>
+    <ShippingServiceSelected><ShippingService>DE_DHLPaket</ShippingService><ShippingServiceCost currencyID="EUR">5.99</ShippingServiceCost></ShippingServiceSelected>
+    <Subtotal currencyID="EUR">89.00</Subtotal><Total currencyID="EUR">94.99</Total>
     <TransactionArray><Transaction>
-      <Item><ItemID>110012345678</ItemID><Title>${title}</Title></Item>
-      <QuantityPurchased>1</QuantityPurchased><TransactionPrice currencyID="EUR">89.00</TransactionPrice>
-      ${tracking ? `<ShippingDetails><ShipmentTrackingDetails><ShippingCarrierUsed>DHL</ShippingCarrierUsed><ShipmentTrackingNumber>${tracking}</ShipmentTrackingNumber></ShipmentTrackingDetails></ShippingDetails>` : ''}
+      <Buyer><Email>erika@example.test</Email><VATStatus>NoVATTax</VATStatus><UserFirstName>Erika</UserFirstName><UserLastName>Musterfrau</UserLastName></Buyer>
+      <ShippingDetails><SalesTax><SalesTaxPercent>0.0</SalesTaxPercent></SalesTax>${tracking ? `<ShipmentTrackingDetails><ShippingCarrierUsed>DHL</ShippingCarrierUsed><ShipmentTrackingNumber>${tracking}</ShipmentTrackingNumber></ShipmentTrackingDetails>` : ''}</ShippingDetails>
+      <CreatedDate>${created}</CreatedDate>
+      <Item><ItemID>110012345678</ItemID><Location>Stuttgart</Location><Site>Germany</Site><Title>${title}</Title></Item>
+      <QuantityPurchased>1</QuantityPurchased>
+      <Status><InquiryStatus>NotApplicable</InquiryStatus><ReturnStatus>${returnStatus}</ReturnStatus></Status>
+      <TransactionID>0</TransactionID><TransactionPrice currencyID="EUR">89.00</TransactionPrice>
+      <ShippingServiceSelected><ShippingPackageInfo>
+        <EstimatedDeliveryTimeMin>2026-12-04T08:00:00.000Z</EstimatedDeliveryTimeMin><EstimatedDeliveryTimeMax>2026-12-05T08:00:00.000Z</EstimatedDeliveryTimeMax>
+        <HandleByTime>2026-12-03T22:59:59.000Z</HandleByTime>
+        <MinNativeEstimatedDeliveryTime>2026-12-04T08:00:00.000Z</MinNativeEstimatedDeliveryTime><MaxNativeEstimatedDeliveryTime>2026-12-05T08:00:00.000Z</MaxNativeEstimatedDeliveryTime>
+        ${delivered ? `<ActualDeliveryTime>${delivered}</ActualDeliveryTime>` : ''}
+      </ShippingPackageInfo></ShippingServiceSelected>
+      <TransactionSiteID>Germany</TransactionSiteID><Platform>eBay</Platform><OrderLineItemID>110012345678-0</OrderLineItemID>
     </Transaction></TransactionArray>
+    <BuyerUserID>buyer_erika</BuyerUserID>
+    ${paid ? `<PaidTime>${paid}</PaidTime>` : ''}${shipped ? `<ShippedTime>${shipped}</ShippedTime>` : ''}
+    <EIASToken>EIAS-secret</EIASToken><IsMultiLegShipping>false</IsMultiLegShipping>
+    <MonetaryDetails><Payments><Payment><PaymentStatus>Succeeded</PaymentStatus><Payer type="eBayUser">buyer_erika</Payer><Payee type="eBayUser">handy-haus</Payee><PaymentTime>${paid || created}</PaymentTime><PaymentAmount currencyID="EUR">94.99</PaymentAmount><ReferenceID type="ExternalTransactionID">REF</ReferenceID><FeeOrCreditAmount currencyID="EUR">0.0</FeeOrCreditAmount></Payment></Payments></MonetaryDetails>
+    <SellerUserID>handy-haus</SellerUserID><CancelStatus>NotApplicable</CancelStatus>
   </Order>`;
 
 const getOrders = (orders, more = false) => `<?xml version="1.0" encoding="UTF-8"?>
-<GetOrdersResponse xmlns="urn:ebay:apis:eBLBaseComponents"><Timestamp>2026-12-07T10:00:00.000Z</Timestamp><Ack>Success</Ack>
-<OrderArray>${orders.join('')}</OrderArray><HasMoreOrders>${more}</HasMoreOrders></GetOrdersResponse>`;
+<GetOrdersResponse xmlns="urn:ebay:apis:eBLBaseComponents"><Timestamp>2026-12-07T10:00:00.000Z</Timestamp><Ack>Success</Ack><Version>1451</Version><Build>E1451_CORE</Build>
+<PaginationResult><TotalNumberOfPages>1</TotalNumberOfPages><TotalNumberOfEntries>${orders.length}</TotalNumberOfEntries></PaginationResult>
+<HasMoreOrders>${more}</HasMoreOrders><OrderArray>${orders.join('')}</OrderArray>
+<OrdersPerPage>100</OrdersPerPage><PageNumber>1</PageNumber><ReturnedOrderCountActual>${orders.length}</ReturnedOrderCountActual></GetOrdersResponse>`;
 
 const SHIPPED = order({ id: '12-11111-11111', created: '2026-12-01T13:03:00.000Z', paid: '2026-12-01T13:04:00.000Z', shipped: '2026-12-02T08:00:00.000Z', tracking: '00340434161234567890' });
 const DELIVERED = order({ id: '12-22222-22222', created: '2026-11-20T10:00:00.000Z', paid: '2026-11-20T10:01:00.000Z', shipped: '2026-11-21T10:00:00.000Z', delivered: '2026-11-23T12:00:00.000Z', title: 'Hülle' });
 const UNPAID = order({ id: '12-33333-33333', created: '2026-12-06T10:00:00.000Z' });
+const PAID = order({ id: '12-44444-44444', created: '2026-12-02T10:00:00.000Z', paid: '2026-12-02T10:01:00.000Z', returnStatus: 'ReturnOpen' });
 
 /** Routes mocked eBay endpoints; anything else goes to the real fetch (there is none in tests). */
 function mockEbay({ tokenResponse, trading }) {
@@ -95,6 +121,25 @@ test('orders reduce to status, tracking and delivery fields', () => {
   assert.equal(stage(d), 'delivered');
   assert.equal(stage(u), 'awaiting payment');
   assert.equal(stage({ ...u, status: 'Cancelled' }), 'cancelled');
+  assert.deepEqual(s.deliveryWindow, ['2026-12-04T08:00:00.000Z', '2026-12-05T08:00:00.000Z']);
+  assert.equal(s.shipBy, '2026-12-03T22:59:59.000Z');
+});
+
+test('personal fields in the response never reach the summary or the tool output', async () => {
+  const doc = one(parseXml(getOrders([SHIPPED, PAID])), 'GetOrdersResponse');
+  const summaries = doc.children.find((c) => c.name === 'OrderArray').children.map(orderSummary);
+  for (const o of summaries) assert.deepEqual(Object.keys(o).sort(), [...ORDER_FIELDS].sort());
+  const flat = JSON.stringify(summaries);
+  for (const p of [...PII, 'Musterfrau', 'Stuttgart', '70173']) assert.ok(!flat.includes(p), `summary leaks ${p}`);
+
+  const f = ebayFixture(); await connected(f);
+  mockEbay({ tokenResponse: () => [200, { access_token: 't', expires_in: 7200 }], trading: () => getOrders([SHIPPED, PAID]) });
+  const text = (await callTool(f, 'get_my_purchases')).content[0].text;
+  for (const p of [...PII, 'Musterfrau', '70173']) assert.ok(!text.includes(p), `output leaks ${p}`);
+  assert.match(text, /seller should ship by Thu 3 Dec/);
+  assert.match(text, /return: return open/);
+  const stored = [...f.records.values()].map((r) => String(r.value)).join('\n');
+  for (const p of [...PII, '12-11111-11111', '00340434161234567890', 'Lumia']) assert.ok(!stored.includes(p), `KV stores ${p}`);
 });
 
 test('GetOrders asks as buyer with the user token and follows pages', async () => {
@@ -161,7 +206,7 @@ test('get_my_purchases refreshes the user token and lists orders in plain text',
   assert.match(all, /3 orders/);
   assert.match(all, /\[2\] shipped · ordered .* · seller handy-haus/);
   assert.match(all, /tracking: DHL 00340434161234567890/);
-  assert.match(all, /expected delivery: Fri 4 Dec – Sat 5 Dec/);
+  assert.match(all, /expected delivery \(eBay estimate\): Fri 4 Dec – Sat 5 Dec/);
   assert.match(all, /https:\/\/www\.ebay\.de\/itm\/110012345678/);
 
   const open = (await callTool(f, 'get_my_purchases', { status: 'open', days: 60 })).content[0].text;

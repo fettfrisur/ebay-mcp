@@ -127,7 +127,15 @@ function trackingOf(node) {
     .filter((t) => t.number);
 }
 
-/** Reduces one GetOrders <Order> to the fields the tool reports. */
+const human = (code) => code.replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase();
+// Transaction/Status/ReturnStatus and InquiryStatus: anything but NotApplicable is worth showing
+const openCase = (t, path) => { const v = text(t, path); return v && v !== "NotApplicable" ? human(v) : null; };
+
+/**
+ * Reduces one GetOrders <Order> to the fields the tool reports. Whitelist only: the response also
+ * carries the owner's ShippingAddress, Buyer name and email, SellerEmail, EIASToken and payment
+ * details, none of which may leave this function.
+ */
 export function orderSummary(order) {
   const transactions = all(order, "TransactionArray/Transaction");
   const tracking = [...trackingOf(order), ...transactions.flatMap(trackingOf)];
@@ -143,6 +151,7 @@ export function orderSummary(order) {
     shipped: text(order, "ShippedTime"),
     delivered: firstOf("ActualDeliveryTime"),
     deliveryWindow: [firstOf("ScheduledDeliveryTimeMin") || firstOf("EstimatedDeliveryTimeMin"), firstOf("ScheduledDeliveryTimeMax") || firstOf("EstimatedDeliveryTimeMax")],
+    shipBy: firstOf("HandleByTime"),
     seller: text(order, "SellerUserID") || transactions.map((t) => text(t, "Item/Seller/UserID")).find(Boolean) || null,
     total: money(one(order, "Total")),
     items: transactions.map((t) => ({
@@ -150,10 +159,14 @@ export function orderSummary(order) {
       title: text(t, "Item/Title"),
       quantity: Number(text(t, "QuantityPurchased") || 1),
       price: money(one(t, "TransactionPrice")),
+      returnStatus: openCase(t, "Status/ReturnStatus"),
+      inquiryStatus: openCase(t, "Status/InquiryStatus"),
     })),
     tracking: tracking.filter((t) => !seen.has(t.number) && seen.add(t.number)),
   };
 }
+
+export const ORDER_FIELDS = ["orderId", "status", "cancelStatus", "created", "paid", "shipped", "delivered", "deliveryWindow", "shipBy", "seller", "total", "items", "tracking"];
 
 export function stage(o) {
   if (o.status === "Cancelled" || o.status === "CancelPending" || (o.cancelStatus && !["NotApplicable", "CancelRejected", "CancelClosedForCommitment"].includes(o.cancelStatus)))

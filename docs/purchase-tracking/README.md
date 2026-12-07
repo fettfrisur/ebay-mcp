@@ -3,15 +3,14 @@
 Goal: let Claude see the owner's own eBay **purchases** (status, shipping, tracking, return windows)
 through this Worker, so a scheduled task can check them daily and notify the owner when something changes.
 
-Status (7 Dec 2026): Phases 0–2 are implemented and unit-tested against mocked eBay responses.
-Nothing is deployed, and no call has reached eBay yet. The live Phase 0 check below still has to run
-before deploying, because only it shows whether a base-scope token can read purchases.
+Status (7 Dec 2026): Phases 0–2 are implemented. The live Phase 0 check passed: a production user token with
+`api_scope` only reads the owner's purchases. Test fixtures mirror the real response shape. Nothing is deployed.
 
 | Phase | State | Where |
 |---|---|---|
 | 0a. Surface script: scope-less operations | done: Post-Order and Negotiation are now tier **U** (unknown), not X; Post-Order paths no longer doubled | `scripts/build-api-surface.py`, `../api-surface/` |
-| 0b. Live Trading API check | script ready, **needs a user token from the owner** | `scripts/try-trading-api.mjs` |
-| 1. eBay sign-in | done, untested live | `ebay-account.js`, tool `connect_ebay_account`, route `/ebay/callback` |
+| 0b. Live Trading API check | done 7 Dec 2026, both calls HTTP 200 with `api_scope` only | `scripts/try-trading-api.mjs` |
+| 1. eBay sign-in | done; RuName registered with accept URL `/ebay/callback`; not deployed | `ebay-account.js`, tool `connect_ebay_account`, route `/ebay/callback` |
 | 2. `get_my_purchases` | done, untested live | `trading.js`, `worker.js` |
 | 3. Scheduled check | prompt below; no Worker code needed | claude.ai scheduled task |
 
@@ -50,7 +49,22 @@ What to look for: `GetOrders` returns orders at all; tracking sits at order or t
 `ActualDeliveryTime` and the delivery window appear; which error codes an expired token produces
 (`trading.js` guesses 931, 932, 17470, 21916984).
 
-Results: _not run yet._
+Results (7 Dec 2026, last 30 days, production, `api_scope` only):
+
+- **`GetOrders` as buyer works.** HTTP 200, 1 order, stage "paid, not shipped yet". Present: `OrderID`, `OrderStatus`,
+  `CreatedTime`, `PaidTime`, `SellerUserID`, `Total`, `CancelStatus`, and per transaction `Item/ItemID`, `Item/Title`,
+  `QuantityPurchased`, `TransactionPrice`, `Status/ReturnStatus`, `Status/InquiryStatus`.
+- **Delivery estimate sits on the transaction**, at `Transaction/ShippingServiceSelected/ShippingPackageInfo/EstimatedDeliveryTimeMin|Max`,
+  next to `HandleByTime` (the seller's ship-by date, now shown for paid, unshipped orders). The order-level
+  `ShippingServiceSelected` has only service and cost.
+- **Not yet seen:** `ShippedTime`, `ShipmentTrackingDetails` and `ActualDeliveryTime`, because the order wasn't shipped.
+  The parser looks for tracking under both order and transaction `ShippingDetails`; re-run the check once something ships.
+- **Personal data comes back too:** `ShippingAddress` (name, street, phone), `SellerEmail`, `Transaction/Buyer`
+  (email, first and last name), `BuyerUserID`, `EIASToken` and `MonetaryDetails` payer/payee. `orderSummary()` copies a
+  fixed whitelist of fields, and a test asserts none of these reach the output or KV.
+- **`GetMyeBayBuying`** works too (1 won entry), but returns every My eBay list (watch list, best offers, favourite
+  searches and sellers) even when only `WonList` is requested. `GetOrders` has everything the tool needs, so it isn't used.
+- Error codes for an expired token are still unconfirmed.
 
 ### Phase 1 as built: sign-in without new routes to protect
 
